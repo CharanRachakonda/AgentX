@@ -10,9 +10,55 @@ import config from "../agent.config";
 const FALLBACK_TRENDS = config.fallbackTrends;
 const TREND_ICONS = Object.fromEntries(config.trendingCategories.map(c => [c.category, c.icon]));
 const MEM_LABELS = Object.fromEntries(config.memorySchema.map(m => [m.key, m.label]));
+const MEM_TYPES = Object.fromEntries(config.memorySchema.map(m => [m.key, m.type]));
 const DEPTH_STAGES = config.depthStages;
 const EXTRACT_KEYS = config.memorySchema.filter(m => m.extract);
 const BATCH_SIZE = config.memoryBatchSize || 5;
+
+function normalizeMemoryValue(key, value) {
+  const expectedType = MEM_TYPES[key];
+
+  if (expectedType === "array") {
+    if (Array.isArray(value)) return value.map(v => String(v)).filter(Boolean);
+    if (value == null) return [];
+    if (typeof value === "string") return value.trim() ? [value.trim()] : [];
+    if (typeof value === "object") {
+      return Object.entries(value)
+        .filter(([, v]) => Boolean(v))
+        .map(([k]) => k.replace(/_/g, " "));
+    }
+    return [String(value)];
+  }
+
+  if (expectedType === "string") {
+    if (value == null) return "";
+    if (typeof value === "string") return value;
+    if (typeof value === "number" || typeof value === "boolean") return String(value);
+    if (Array.isArray(value)) return value.map(v => String(v)).join(", ");
+    if (typeof value === "object") {
+      const truthyKeys = Object.entries(value)
+        .filter(([, v]) => Boolean(v))
+        .map(([k]) => k.replace(/_/g, " "));
+      return truthyKeys.length ? truthyKeys.join(", ") : JSON.stringify(value);
+    }
+  }
+
+  return value;
+}
+
+function displayMemoryValue(value) {
+  if (Array.isArray(value)) return value.join(", ");
+  if (value == null) return "";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function formatMessageText(value) {
+  if (typeof value === "string") return value;
+  if (value == null) return "";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
 
 /* ── Secure API call through our backend ────── */
 async function callAPI(messages, systemPrompt) {
@@ -109,6 +155,8 @@ ${depthRules}
 
 Core Rules:
 ${coreRules}
+${config.slangGuide ? `\nSlang Guide:\n- ${config.slangGuide}` : ""}
+${config.popCultureGuide ? `\nPop Culture Guide:\n- ${config.popCultureGuide}` : ""}
 ${greeting ? "- Open with an exciting hook about the topic." : ""}`;
   }, []);
 
@@ -152,11 +200,12 @@ Return {} if nothing new. No extra text.`;
       let newMem = { ...memoryRef.current };
       let changed = false;
       for (const [k, v] of Object.entries(data)) {
-        if (!v || (Array.isArray(v) && !v.length)) continue;
-        if (Array.isArray(v) && Array.isArray(newMem[k])) {
-          const merged = [...new Set([...newMem[k], ...v])];
+        const normalized = normalizeMemoryValue(k, v);
+        if (!normalized || (Array.isArray(normalized) && !normalized.length)) continue;
+        if (Array.isArray(normalized) && Array.isArray(newMem[k])) {
+          const merged = [...new Set([...newMem[k], ...normalized])];
           if (merged.length !== newMem[k].length) { newMem[k] = merged; changed = true; }
-        } else if (newMem[k] !== v) { newMem[k] = v; changed = true; }
+        } else if (newMem[k] !== normalized) { newMem[k] = normalized; changed = true; }
       }
       if (!newMem.topics_discussed) newMem.topics_discussed = [];
       if (!newMem.topics_discussed.includes(topicRef.current)) {
@@ -596,7 +645,7 @@ Rules:
                 <div className={`avatar ${m.role === "agent" ? "agent" : "user-avatar"}`}>
                   {m.role === "agent" ? config.emoji : userInit}
                 </div>
-                <div className="bubble" dangerouslySetInnerHTML={{ __html: m.text.replace(/\n/g, "<br>") }} />
+                <div className="bubble" dangerouslySetInnerHTML={{ __html: formatMessageText(m.text).replace(/\n/g, "<br>") }} />
               </div>
             ))}
             {typing && (
@@ -649,7 +698,7 @@ Rules:
               <div className="memory-empty">Nothing yet.<br />Start chatting and I&apos;ll<br />learn about you ✨</div>
             ) : (
               memKeys.map(k => {
-                const val   = Array.isArray(memory[k]) ? memory[k].join(", ") : memory[k];
+                const val   = displayMemoryValue(memory[k]);
                 const label = MEM_LABELS[k] || `🔹 ${k.replace(/_/g, " ")}`;
                 return (
                   <div key={k} className="memory-card">
